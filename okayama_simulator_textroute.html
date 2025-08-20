@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>岡山県交通シミュレーター</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{--gap:12px}
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", Meiryo, sans-serif; margin: 20px; color:#222 }
+  .controls{ display:flex; flex-wrap:wrap; gap: var(--gap); align-items:center }
+  select, button { padding:8px 10px; font-size:14px; }
+  button{ cursor:pointer; border:1px solid #bbb; background:#fff; border-radius:8px }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: center; }
+  th{ background:#fafafa }
+  .route-box{ margin-top:10px; padding:10px; background:#f8f9fb; border:1px solid #e6e8ee; border-radius:10px }
+  .small{ color:#666; font-size:12px }
+</style>
+</head>
+<body>
+
+<h1>岡山県交通シミュレーター</h1>
+<p class="small">※距離は市役所を代表地点とした<strong>おおまか距離</strong>を内部の座標モデルから算出しています。運賃・CO₂は概算モデルです。</p>
+
+<div class="controls">
+  <label>出発地：<select id="from"></select></label>
+  <label>到着地：<select id="to"></select></label>
+  <button onclick="calculate()">表示する</button>
+</div>
+
+<div id="summary" class="route-box"></div>
+
+<table id="resultTable">
+  <thead>
+    <tr>
+      <th>交通手段</th>
+      <th>距離 (km)</th>
+      <th>時間 (分)</th>
+      <th>費用 (円)</th>
+      <th>CO₂ (kg)</th>
+      <th>簡易ルート（テキスト）</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table>
+
+<script>
+const towns = ["岡山市","倉敷市","津山市","玉野市","笠岡市","井原市","総社市","高梁市","新見市","備前市","瀬戸内市","赤磐市","真庭市","美作市","浅口市","和気町","早島町","里庄町","矢掛町","新庄村","鏡野町","勝央町","奈義町","西粟倉村","久米南町","美咲町","吉備中央町"];
+
+const P = {
+  "岡山市":[0,0],"倉敷市":[-20,-5],"玉野市":[0,-15],"瀬戸内市":[10,-2],"備前市":[25,0],"赤磐市":[10,10],"総社市":[-10,0],"早島町":[-15,-5],"浅口市":[-30,-5],"里庄町":[-35,-5],"笠岡市":[-40,-5],"井原市":[-40,5],"矢掛町":[-30,5],"高梁市":[-20,20],"新見市":[-30,40],"真庭市":[-10,45],"津山市":[10,40],"鏡野町":[5,50],"勝央町":[15,45],"奈義町":[20,50],"美作市":[25,45],"西粟倉村":[30,55],"久米南町":[5,25],"美咲町":[0,30],"吉備中央町":[-5,25],"和気町":[20,5],"新庄村":[-20,55]
+};
+for(const t of towns){ if(!P[t]) P[t]=[0,0]; }
+
+function round5(x){ return Math.round(x/5)*5; }
+function approxDistanceKm(a,b){
+  if(a===b) return 5;
+  const [x1,y1]=P[a], [x2,y2]=P[b];
+  const euclid = Math.hypot(x1-x2,y1-y2);
+  return Math.max(5, round5(euclid) + 5);
+}
+
+const speedKmH = { 徒歩:4, 自転車:12, 車:40, バス:30, 電車:60 };
+const costPerKm = { 徒歩:0, 自転車:0, 車:18, バス:25, 電車:20 };
+const co2PerKm  = { 徒歩:0, 自転車:0, 車:0.20, バス:0.08, 電車:0.04 };
+const baseFare  = { 徒歩:0, 自転車:0, 車:0,  バス:150, 電車:200 };
+
+function routeText(mode, d){
+  if(mode==='徒歩'){ if(d<=10) return '近距離：直行（歩行者ルート）'; if(d<=20) return '中距離：市街地→生活道路中心'; return '長距離：主要歩道・河川沿いを想定'; }
+  if(mode==='自転車'){ if(d<=10) return '近距離：生活道路中心の最短ルート'; if(d<=30) return '中距離：生活道路＋幹線併用'; return '長距離：幹線沿い中心の巡航ルート'; }
+  if(mode==='車'){ if(d<=20) return '市街地→幹線優先の最短ルート'; if(d<=50) return '幹線優先／バイパス併用'; return '広域移動：幹線・高規格道優先'; }
+  if(mode==='バス'){ if(d<=15) return '直行系統（乗換0回）想定'; if(d<=40) return '主要停留所経由（乗換1回）'; return '広域路線＋乗換2回程度を想定'; }
+  if(mode==='電車'){ 
+    if(d<=20) return '最寄駅→直通駅（乗換0）';
+    if(d<=60) return '最寄駅→主要駅→到着駅（乗換1回）';
+    return '最寄駅→主要駅→主要駅→到着駅（乗換2回）';
+  }
+  return '—';
+}
+
+const fromSel = document.getElementById('from');
+const toSel   = document.getElementById('to');
+for(const t of towns){ fromSel.add(new Option(t,t)); toSel.add(new Option(t,t)); }
+fromSel.value='岡山市'; toSel.value='倉敷市';
+
+function calcRow(mode, d){
+  const timeMin = Math.round(d / speedKmH[mode] * 60);
+  const fare = Math.round(baseFare[mode] + d * costPerKm[mode]);
+  const co2  = (d * co2PerKm[mode]).toFixed(2);
+  const rtxt = routeText(mode, d);
+  return `<tr><td>${mode}</td><td>${d}</td><td>${timeMin}</td><td>${fare}</td><td>${co2}</td><td>${rtxt}</td></tr>`;
+}
+
+function calculate(){
+  const a = fromSel.value, b = toSel.value;
+  const d = approxDistanceKm(a,b);
+  const tbody = document.querySelector('#resultTable tbody');
+  tbody.innerHTML = '';
+  const modes = ['徒歩','自転車','車','バス','電車'];
+  for(const m of modes){ tbody.insertAdjacentHTML('beforeend', calcRow(m, d)); }
+  document.getElementById('summary').innerHTML = `${a} → ${b} の想定距離 <strong>${d} km</strong>。各手段の時間・費用・CO₂は概算です。`;
+}
+
+calculate();
+</script>
+
+</body>
+</html>
